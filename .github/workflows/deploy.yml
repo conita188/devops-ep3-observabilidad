@@ -41,7 +41,7 @@ jobs:
           echo "**${DEPLOY_TIME} segundos**" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Guardar resultado del despliegue
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deployment-time
           path: deployment-results/deployment-time.txt
