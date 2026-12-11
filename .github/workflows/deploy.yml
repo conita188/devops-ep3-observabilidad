@@ -21,7 +21,7 @@ jobs:
           echo "Sintaxis YAML validada correctamente en todos los manifiestos."
 
       - name: Levantar clúster Kubernetes (kind) para despliegue y verificación CD
-        uses: helm/kind-action@v1.10.0
+        uses: helm/kind-action@v1.15.2
         with:
           cluster_name: devops-ep3-cluster
 
