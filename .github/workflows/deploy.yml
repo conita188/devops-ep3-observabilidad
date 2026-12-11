@@ -1,5 +1,4 @@
-
-name: Deploy and Measure
+name: CD - Kubernetes Deploy & Acceptance Tests
 
 on:
   push:
@@ -8,39 +7,73 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
-    name: Despliegue Docker Compose
+  deploy-and-verify:
+    name: Despliegue Kubernetes y Pruebas de Aceptación
     runs-on: ubuntu-latest
 
     steps:
-      - name: Descargar repositorio
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verificar Docker
+      - name: Validar manifiestos declarativos (Kubernetes, Istio y CloudWatch)
         run: |
-          docker --version
-          docker compose version
+          python3 -c "import yaml, glob; [list(yaml.safe_load_all(open(f))) for f in glob.glob('kubernetes/*.yaml') + glob.glob('istio/*.yaml') + glob.glob('observability/*.yaml')]"
+          echo "Sintaxis YAML validada correctamente en todos los manifiestos."
 
-      - name: Medir tiempo de despliegue
+      - name: Levantar clúster Kubernetes (kind) para despliegue y verificación CD
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: devops-ep3-cluster
+
+      - name: Desplegar aplicación, HPA y configuración de observabilidad
         run: |
           START_TIME=$(date +%s)
 
-          docker compose up -d --build --wait
+          kubectl apply -f kubernetes/deployment.yaml
+          kubectl apply -f kubernetes/service.yaml
+          kubectl apply -f kubernetes/hpa.yaml
+          kubectl apply -f observability/cloudwatch-agent.yaml
 
-          docker compose ps
+          kubectl rollout status deployment/devops-api --timeout=120s
+          kubectl get pods,svc,hpa
 
           END_TIME=$(date +%s)
           DEPLOY_TIME=$((END_TIME - START_TIME))
-
-          echo "Tiempo de despliegue: ${DEPLOY_TIME} segundos"
+          echo "Tiempo de despliegue en Kubernetes: ${DEPLOY_TIME} segundos"
 
           mkdir -p deployment-results
           echo "deployment_time_seconds=${DEPLOY_TIME}" > deployment-results/deployment-time.txt
-
-          echo "### Tiempo de despliegue" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Tiempo de despliegue en Kubernetes" >> "$GITHUB_STEP_SUMMARY"
           echo "**${DEPLOY_TIME} segundos**" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Guardar resultado del despliegue
+      - name: Ejecutar pruebas de aceptación funcionales (Smoke Tests)
+        run: |
+          kubectl port-forward svc/devops-api-service 3000:3000 &
+          PF_PID=$!
+          sleep 4
+
+          echo "1. Validando /health..."
+          HEALTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/health)
+          test "$HEALTH_STATUS" -eq 200
+
+          echo "2. Validando GET /products..."
+          PRODUCTS_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/products)
+          test "$PRODUCTS_STATUS" -eq 200
+
+          echo "3. Validando POST /products (creación de recurso)..."
+          CREATE_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:3000/products \
+            -H "Content-Type: application/json" \
+            -d '{"name":"Teclado Mecánico","price":45990}')
+          test "$CREATE_STATUS" -eq 201
+
+          echo "4. Validando endpoint de telemetría /metrics..."
+          METRICS_BODY=$(curl -s http://localhost:3000/metrics)
+          echo "$METRICS_BODY" | grep -q "http_requests_total"
+
+          kill $PF_PID || true
+          echo "Todas las pruebas de aceptación finalizaron con éxito."
+
+      - name: Guardar métrica de tiempo de despliegue
         uses: actions/upload-artifact@v4
         with:
           name: deployment-time
