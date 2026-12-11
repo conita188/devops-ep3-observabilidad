@@ -1,18 +1,16 @@
-
-FROM node:24-alpine
-
-ENV NODE_ENV=production
+FROM node:20-alpine
 
 WORKDIR /app
 
 COPY package*.json ./
+RUN npm ci
 
-RUN npm ci --omit=dev
+COPY src/ ./src/
+COPY tests/ ./tests/
 
-COPY src ./src
-
+RUN chown -R node:node /app
 USER node
 
 EXPOSE 3000
 
-CMD ["npm", "start"]
+CMD ["node", "src/server.js"]
