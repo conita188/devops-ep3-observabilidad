@@ -1,222 +1,159 @@
-# Evaluación Parcial 3 – Observabilidad y entornos reales en DevOps
+﻿# Microservicio de Productos — Arquitectura DevSecOps, Orquestación Kubernetes, Istio y Observabilidad CloudWatch
 
-## ¿De qué trata este proyecto?
+Implementación integral de un ciclo de vida **DevSecOps** de extremo a extremo para un microservicio REST desarrollado en **Node.js / Express**, incorporando integración continua con análisis estático y de vulnerabilidades, empaquetado seguro en **Docker Hub**, despliegue continuo sobre **Kubernetes** con autoescalado horizontal (**HPA**), gestión de tráfico y resiliencia mediante **Istio Service Mesh**, y telemetría centralizada hacia **Prometheus** y **AWS CloudWatch Container Insights**.
 
-En esta evaluación continué trabajando con el microservicio de las actividades anteriores. En esta oportunidad me enfoqué en incorporar herramientas que me permitieran observar cómo está funcionando la aplicación, revisar sus métricas y automatizar diferentes tareas.
+---
 
-Para esto trabajé con Docker, Prometheus, Grafana y Kubernetes. También utilicé GitHub Actions para automatizar las pruebas, revisar la seguridad de las dependencias y comprobar el proceso de despliegue.
+## 1. Arquitectura de la Solución
 
-La idea fue llevar el proyecto un poco más allá de su funcionamiento básico y aprender cómo se pueden aplicar estas herramientas dentro de un flujo de trabajo DevOps.
+### Flujo CI/CD DevSecOps y Despliegue Continuo
 
-## Herramientas que utilicé
+```mermaid
+flowchart LR
+    DEV[Developer / Feature Branch] -->|Pull Request| DEV_BR[develop]
+    DEP[Dependabot] -->|Actualizaciones semanales| DEV_BR
+    DEV_BR -->|Pull Request a main| CI
 
-Estas son las principales tecnologías que utilicé durante el desarrollo:
+    subgraph CI [Pipeline CI - GitHub Actions]
+        TEST[Docker Build & Jest Unit Tests] --> SEC[Gitleaks + Snyk + SonarCloud Quality Gate]
+        SEC -->|Push a main| HUB[(Docker Hub: mantita1888/devops-observabilidad)]
+    end
 
-- **Node.js y Express:** para desarrollar y ejecutar el microservicio.
-- **Jest y Supertest:** para realizar las pruebas automatizadas.
-- **prom-client:** para generar las métricas que utiliza Prometheus.
-- **Docker:** para crear y ejecutar los contenedores.
-- **Docker Compose:** para levantar los servicios de manera conjunta.
-- **Prometheus:** para recopilar las métricas del microservicio.
-- **Grafana:** para visualizar las métricas mediante un dashboard.
-- **Kubernetes:** para probar la orquestación del microservicio.
-- **GitHub Actions:** para automatizar las pruebas, los controles de calidad y el despliegue.
+    HUB -->|Trigger post-merge| CD
 
-## Organización del proyecto
+    subgraph CD [Pipeline CD - Kubernetes & Smoke Tests]
+        K8S[Validación YAML + Clúster Kubernetes] --> DEPLOY[Rollout Deployment + Service + HPA + CloudWatch Config]
+        DEPLOY --> SMOKE[Pruebas de Aceptación HTTP + Métrica de Tiempo]
+    end
+```
 
-El repositorio está organizado de la siguiente manera:
+### Arquitectura en Tiempo de Ejecución (Kubernetes + Istio + Observabilidad)
+
+```mermaid
+flowchart TB
+    CLIENT[Cliente Externo HTTP] --> GW[Istio IngressGateway :80]
+    GW --> VS[VirtualService: Routing, Timeout 5s & 3 Retries]
+    VS --> DR[DestinationRule: ConnectionPool & Circuit Breaker]
+    DR --> SVC[Kubernetes Service ClusterIP :3000]
+
+    subgraph PODS [Kubernetes Deployment: devops-api]
+        P1[Pod v1 - Replicas min: 2]
+        P2[Pod v1 - Replicas max: 6]
+    end
+
+    SVC --> P1
+    SVC --> P2
+    HPA[HorizontalPodAutoscaler CPU > 50%] -.->|Escala réplicas| PODS
+
+    PODS -->|/metrics| PROM[Prometheus / CloudWatch EMF Agent]
+    PODS -->|Container Logs| FB[Fluent Bit]
+    PROM --> CW[(AWS CloudWatch Container Insights)]
+    FB --> CW
+```
+
+---
+
+## 2. Estructura del Repositorio
 
 ```text
 devops-ep3-observabilidad/
 ├── .github/
+│   ├── dependabot.yml                 # Gobernanza automatizada de dependencias (npm y GitHub Actions)
 │   └── workflows/
-│       ├── ci.yml
-│       └── deploy.yml
-├── docs/
+│       ├── ci.yml                     # Build Docker, pruebas unitarias, Gitleaks, Snyk, SonarCloud y push a Docker Hub
+│       └── deploy.yml                 # Validación declarativa, despliegue en Kubernetes y pruebas de aceptación
+├── istio/
+│   └── traffic-management.yaml        # Gateway, VirtualService (retries/timeouts) y DestinationRule (circuit breaker)
 ├── kubernetes/
-│   ├── deployment.yaml
-│   └── service.yaml
+│   ├── deployment.yaml                # Deployment con probes (/health), límites de recursos y anotaciones Prometheus
+│   ├── service.yaml                   # Servicio interno ClusterIP en puerto 3000
+│   └── hpa.yaml                       # HorizontalPodAutoscaler (2 a 6 réplicas al 50% de uso de CPU)
 ├── monitoring/
-│   └── prometheus.yml
+│   └── prometheus.yml                 # Configuración de scraping local para Prometheus
+├── observability/
+│   └── cloudwatch-agent.yaml          # Namespace amazon-cloudwatch, Prometheus EMF processor y Fluent Bit
 ├── src/
+│   ├── app.js                         # API REST Express e instrumentación de métricas HTTP
+│   ├── metrics.js                     # Registro de contadores e histogramas con prom-client
+│   └── server.js                      # Punto de entrada del servidor HTTP
 ├── tests/
-├── .gitignore
-├── Dockerfile
-├── compose.yaml
-├── package.json
-└── package-lock.json
+│   └── app.test.js                    # Pruebas unitarias y de integración con Jest y Supertest
+├── compose.yaml                       # Entorno local con API + Prometheus
+├── Dockerfile                         # Imagen endurecida basada en node:20-alpine ejecutada como usuario no-root
+├── .dockerignore                      # Exclusión de archivos innecesarios en el contexto de build
+└── sonar-project.properties           # Configuración de análisis estático y cobertura LCOV para SonarCloud
 ```
 
-## Cómo ejecutar el proyecto
+---
 
-Para trabajar con el proyecto localmente es necesario tener instalado Node.js, npm y Docker Desktop.
+## 3. Endpoints del Microservicio
 
-Primero, se deben instalar las dependencias:
+| Método | Ruta | Descripción | Código esperado |
+| :--- | :--- | :--- | :---: |
+| `GET` | `/` | Verifica disponibilidad general del microservicio | `200 OK` |
+| `GET` | `/health` | Sonda utilizada por `livenessProbe` y `readinessProbe` en Kubernetes | `200 OK` |
+| `GET` | `/products` | Lista el catálogo completo de productos | `200 OK` |
+| `POST` | `/products` | Registra un nuevo producto validando `name` y `price` | `201 Created` |
+| `GET` | `/metrics` | Expone métricas en formato OpenMetrics/Prometheus (`http_requests_total`, `http_request_duration_seconds`) | `200 OK` |
+
+---
+
+## 4. Pipeline CI/CD y Controles DevSecOps
+
+1. **Construcción y Pruebas en Contenedor (`build-and-test`):** Construye la imagen Docker sobre `node:20-alpine` (ejecutada bajo el usuario sin privilegios `node`) y corre la suite de pruebas unitarias dentro del contenedor aislado.
+2. **Seguridad y Calidad de Código (`security-and-quality`):**
+   * **Secret Scanning (`Gitleaks`):** Analiza el historial de commits para prevenir exposición de credenciales o tokens.
+   * **Análisis de Dependencias (`Snyk`):** Evalúa vulnerabilidades conocidas en paquetes `npm` con umbral de severidad crítica (`--severity-threshold=critical`).
+   * **Análisis Estático y Cobertura (`SonarCloud`):** Evalúa deuda técnica, *bugs*, *security hotspots* y cobertura `lcov.info` bajo el proyecto `conita188_devops-ep3-observabilidad`, bloqueando el merge si no aprueba el **Quality Gate**.
+3. **Publicación de Artefacto (`publish-dockerhub`):** Tras aprobar las validaciones en `main`, publica la imagen verificada en Docker Hub (`mantita1888/devops-observabilidad:latest` y etiquetada con el SHA del commit).
+4. **Despliegue Continuo y Pruebas de Aceptación (`deploy-and-verify`):**
+   * Valida la sintaxis YAML de todos los manifiestos declarativos (`kubernetes/`, `istio/`, `observability/`).
+   * Levanta un clúster Kubernetes (`kind`), aplica `Deployment`, `Service`, `HPA` y `amazon-cloudwatch`, y verifica el estado saludable del *rollout*.
+   * Ejecuta pruebas funcionales automáticas (*Smoke Tests*) contra `/health`, `GET /products`, `POST /products` y `/metrics`.
+   * Registra y publica el tiempo total de despliegue como artefacto (`deployment-time`) y resumen de ejecución.
+
+---
+
+## 5. Orquestación, Resiliencia y Observabilidad
+
+* **Autoescalado Horizontal (`kubernetes/hpa.yaml`):** Configurado con `autoscaling/v2` para mantener un mínimo de **2 réplicas** y escalar automáticamente hasta **6 réplicas** cuando la utilización promedio de CPU supere el **50%** (sobre una solicitud base de `100m` CPU por pod).
+* **Malla de Servicios Istio (`istio/traffic-management.yaml`):**
+  * **Gateway & VirtualService:** Enruta tráfico HTTP hacia `devops-api-service`, aplica un *timeout* máximo de `5s` y hasta `3` reintentos automáticos (`perTryTimeout: 2s`) ante errores `5xx`, fallos de conexión o `refused-stream`.
+  * **DestinationRule:** Limita el *pool* de conexiones (`maxConnections: 100`) y activa *Circuit Breaking* (`outlierDetection`) expulsando temporalmente pods que acumulen 3 errores `5xx` consecutivos.
+* **Observabilidad Híbrida (`observability/cloudwatch-agent.yaml`):** Configura **CloudWatch Container Insights** con extracción de métricas Prometheus en formato EMF (*Embedded Metric Format*) y recolección de logs de contenedores mediante **Fluent Bit** hacia la región `us-east-1`.
+
+---
+
+## 6. Ejecución Local y Prueba de Estrés del HPA
+
+### Ejecución local con Docker Compose
 
 ```bash
-npm ci
+docker compose up -d --build
+curl http://localhost:3000/health
+curl http://localhost:3000/metrics
 ```
 
-Para iniciar el microservicio:
+### Validación de Autoescalado (HPA) en Kubernetes
+
+En un clúster Kubernetes con `metrics-server` habilitado:
 
 ```bash
-npm start
-```
-
-Para ejecutar las pruebas:
-
-```bash
-npm test
-```
-
-También se puede generar un informe de cobertura con:
-
-```bash
-npm run test:coverage
-```
-
-Y revisar las vulnerabilidades de las dependencias mediante:
-
-```bash
-npm audit
-```
-
-## Microservicio y sus endpoints
-
-El microservicio cuenta con diferentes rutas que permiten comprobar su funcionamiento y realizar operaciones con productos.
-
-| Método | Ruta | ¿Para qué sirve? |
-|---|---|---|
-| GET | `/` | Comprueba la respuesta principal de la aplicación. |
-| GET | `/health` | Permite revisar si el servicio está funcionando. |
-| GET | `/products` | Obtiene los productos registrados. |
-| POST | `/products` | Permite crear un producto. |
-| GET | `/metrics` | Entrega las métricas para Prometheus. |
-
-## Docker y monitoreo
-
-Para levantar los servicios utilicé Docker Compose. Con el siguiente comando se construyen las imágenes y se inician los contenedores:
-
-```bash
-docker compose up -d --build --wait
-```
-
-Para revisar que estén funcionando:
-
-```bash
-docker compose ps
-```
-
-Las direcciones locales de acceso son:
-
-| Servicio | Dirección |
-|---|---|
-| Microservicio | http://localhost:3000 |
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3001 |
-
-Prometheus se encarga de consultar las métricas que entrega el microservicio a través de `/metrics`, mientras que Grafana permite visualizar esa información de una forma más sencilla mediante gráficos y paneles.
-
-En el dashboard incorporé indicadores como:
-
-- Cantidad de solicitudes HTTP por ruta.
-- Errores HTTP.
-- Memoria utilizada.
-- Uso de CPU.
-- Disponibilidad del microservicio.
-- Latencia de las solicitudes.
-- Solicitudes HTTP por segundo.
-- Tiempo de despliegue y cobertura de pruebas.
-
-Es importante mencionar que los indicadores de tiempo de despliegue y cobertura se agregaron manualmente a partir de resultados obtenidos en las ejecuciones. Por lo tanto, no se actualizan automáticamente desde Prometheus.
-
-## Despliegue con Kubernetes
-
-También incorporé archivos de configuración para desplegar el microservicio utilizando Kubernetes.
-
-Para aplicar los manifiestos:
-
-```bash
+# 1. Aplicar manifiestos de Kubernetes y observabilidad
 kubectl apply -f kubernetes/
+kubectl apply -f observability/cloudwatch-agent.yaml
+
+# 2. Generar carga HTTP sostenida para superar el 50% de CPU
+kubectl run load-generator --rm -i --tty --image=busybox:1.28 -- \
+  /bin/sh -c "while true; do wget -q -O- http://devops-api-service:3000/products; done"
+
+# 3. En otra terminal, observar el escalado dinámico de 2 a 6 réplicas
+kubectl get hpa devops-api-hpa -w
 ```
 
-Para revisar el estado del despliegue:
+---
 
-```bash
-kubectl get deployments
-kubectl get pods
-kubectl get services
-```
+## 7. Estrategia de Ramas (GitFlow)
 
-La configuración utiliza dos réplicas del microservicio e incluye comprobaciones de disponibilidad y funcionamiento mediante `readinessProbe` y `livenessProbe`.
-
-Además, se establecieron límites y solicitudes de CPU y memoria para los contenedores.
-
-El despliegue se probó utilizando Kubernetes de Docker Desktop, por lo que corresponde a un entorno local y no a un clúster alojado en la nube.
-
-El servicio quedó disponible mediante el puerto `30080`, y se puede comprobar su funcionamiento en:
-
-```text
-http://localhost:30080/health
-```
-
-## Automatización con GitHub Actions
-
-Para automatizar parte del proceso creé dos workflows dentro de `.github/workflows`.
-
-### 1. CI - Calidad y seguridad
-
-Este workflow se encarga de revisar los cambios antes de que puedan integrarse a la rama principal.
-
-Entre sus tareas se encuentran:
-
-- Descargar el repositorio.
-- Configurar Node.js.
-- Instalar las dependencias.
-- Ejecutar las pruebas automatizadas.
-- Generar el reporte de cobertura.
-- Revisar las dependencias mediante `npm audit`.
-- Guardar el reporte de cobertura como artefacto.
-
-Se ejecuta cuando se realizan cambios en `main`, cuando se abre un Pull Request hacia esa rama o cuando se ejecuta manualmente.
-
-### 2. Deploy and Measure
-
-Este workflow permite ejecutar el despliegue mediante Docker Compose dentro de un runner de GitHub Actions.
-
-También mide cuánto demora el proceso y guarda el resultado como un artefacto para poder revisarlo posteriormente.
-
-En una de las ejecuciones realizadas se obtuvo un tiempo de despliegue de **15 segundos**.
-
-Este proceso se ejecuta en un entorno temporal de GitHub Actions, por lo que no representa un despliegue permanente en producción.
-
-## Resultados obtenidos
-
-Después de realizar las pruebas y verificaciones, estos fueron los últimos resultados comprobados:
-
-| Indicador | Resultado |
-|---|---:|
-| Pruebas aprobadas | 6 de 6 |
-| Cobertura de sentencias | 97,61 % |
-| Cobertura de ramas | 86,66 % |
-| Cobertura de funciones | 100 % |
-| Cobertura de líneas | 97,61 % |
-| Vulnerabilidades detectadas por npm audit | 0 |
-| Réplicas disponibles en Kubernetes | 2 de 2 |
-| Tiempo de despliegue medido | 15 segundos |
-
-## Protección de la rama principal y prueba de fallos
-
-Para evitar que se integren cambios sin pasar por los controles establecidos, configuré un ruleset de GitHub para proteger la rama `main`.
-
-Entre las reglas configuradas se encuentra la obligación de utilizar Pull Requests, aprobar los controles requeridos y resolver las conversaciones antes de fusionar cambios.
-
-También realicé una prueba controlada para comprobar que el pipeline pudiera detectar un error. Para esto provoqué intencionalmente un fallo en una de las pruebas automatizadas.
-
-El resultado fue que GitHub Actions detectó el error y el Pull Request quedó bloqueado por el control de calidad requerido. De esta manera pude comprobar que los cambios que no cumplen las verificaciones no pueden integrarse normalmente a la rama principal.
-
-## Uso de inteligencia artificial
-
-Durante el desarrollo de esta evaluación utilicé ChatGPT como apoyo para comprender algunos conceptos, revisar errores, orientarme con comandos y organizar la documentación.
-
-Las pruebas y verificaciones se realizaron sobre el proyecto implementado. Las decisiones técnicas y las reflexiones personales de la evaluación corresponden a mi propio trabajo y debeson explicadas desde mi experiencia.
+* **`main`:** Rama productiva protegida mediante *Ruleset*; requiere Pull Request aprobado, estado verde en los checks de CI/DevSecOps y aprobación del **Quality Gate** de SonarCloud.
+* **`develop`:** Rama de integración donde convergen las ramas de funcionalidades (`feature/*`, `docs/*`) y las actualizaciones automatizadas de **Dependabot**.
