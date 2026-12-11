@@ -1,0 +1,68 @@
+apiVersion: networking.istio.io/v1beta1
+kind: Gateway
+metadata:
+  name: devops-api-gateway
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - "*"
+---
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: devops-api-vs
+spec:
+  hosts:
+    - "*"
+  gateways:
+    - devops-api-gateway
+  http:
+    - match:
+        - uri:
+            prefix: /health
+        - uri:
+            prefix: /products
+        - uri:
+            prefix: /metrics
+        - uri:
+            exact: /
+      route:
+        - destination:
+            host: devops-api-service
+            subset: v1
+            port:
+              number: 3000
+      timeout: 5s
+      retries:
+        attempts: 3
+        perTryTimeout: 2s
+        retryOn: 5xx,connect-failure,refused-stream
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: devops-api-dr
+spec:
+  host: devops-api-service
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 100
+      http:
+        http1MaxPendingRequests: 50
+        maxRequestsPerConnection: 10
+    outlierDetection:
+      consecutive5xxErrors: 3
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+  subsets:
+    - name: v1
+      labels:
+        version: v1
