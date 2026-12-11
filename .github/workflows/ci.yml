@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - develop
+      - main
   pull_request:
     branches:
       - main
@@ -59,7 +60,8 @@ jobs:
           args: --severity-threshold=critical
 
       - name: SonarQube Static Analysis & Quality Gate
-        uses: SonarSource/sonarqube-scan-action@v4
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        uses: SonarSource/sonarqube-scan-action@v6
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
